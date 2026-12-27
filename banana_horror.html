@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Banana Horror</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#08090b;color:#fff;font-family:Arial,sans-serif}
+#game{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;left:12px;top:12px;z-index:5;pointer-events:none;text-shadow:0 2px 5px #000}
+#level{font-size:18px;font-weight:800}#hint{font-size:12px;margin-top:5px;color:#ddd;max-width:260px}
+#crosshair{position:fixed;left:50%;top:50%;width:5px;height:5px;border-radius:50%;background:#fff;opacity:.7;transform:translate(-50%,-50%);pointer-events:none}
+#menu{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse,#263021dd,#050608f5);padding:22px}
+.panel{max-width:560px;text-align:center;background:#10150fe8;border:1px solid #70804d;border-radius:18px;padding:26px;box-shadow:0 15px 70px #000}
+h1{font-size:clamp(42px,10vw,76px);margin:0;color:#d6ff74;letter-spacing:2px;text-shadow:0 5px 0 #42521f}
+.panel p{line-height:1.5;color:#e4e7dc}
+button{border:0;border-radius:12px;padding:13px 20px;margin:6px;background:#d6ff74;color:#15200b;font-weight:800;font-size:16px;cursor:pointer}
+button.secondary{background:#313b2b;color:#fff;border:1px solid #66734e}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111d;padding:10px 15px;border-radius:10px;z-index:6;font-size:13px;text-align:center;max-width:90vw}
+.hidden{display:none!important}
+#mobile{position:fixed;bottom:18px;left:14px;z-index:7;display:none;gap:8px}
+#mobile button{width:54px;height:54px;padding:0;margin:0;background:#26351dcc;color:white;border:1px solid #a4b57b}
+@media(pointer:coarse){#mobile{display:flex;flex-wrap:wrap;width:180px}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud"><div id="level">BANANA HORROR</div><div id="hint">Find the glowing exit. Keep moving.</div></div>
+<div id="crosshair"></div>
+<div id="toast">Desktop: WASD move · mouse look · click to lock mouse · E interact · Shift run</div>
+<div id="mobile"><button data-move="forward">▲</button><button data-move="left">◀</button><button data-move="back">▼</button><button data-move="right">▶</button></div>
+<div id="menu"><div class="panel">
+<h1>BANANA<br>HORROR</h1>
+<p>Seven strange places. One way out. Explore each level, collect the glowing banana tokens, and reach the exit before the wandering mascot catches up.</p>
+<p><b>VR:</b> Use the VR button. Move by pushing your tracked hands against nearby floors, walls, and objects. Let go to fall naturally. Your body also collides with the world.</p>
+<p><b>Desktop:</b> WASD, mouse, Shift to run, E to use an exit.</p>
+<button id="start">START GAME</button><button id="vr" class="secondary">ENTER VR</button>
+<p style="font-size:12px;color:#aeb79e">Non-graphic spooky adventure · Headphones optional</p>
+</div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
+
+const mount=document.getElementById('game'), levelText=document.getElementById('level'), hint=document.getElementById('hint'), toast=document.getElementById('toast'), menu=document.getElementById('menu');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true;
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; renderer.outputColorSpace=THREE.SRGBColorSpace;
+mount.appendChild(renderer.domElement);
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x10150f); scene.fog=new THREE.Fog(0x10150f,10,38);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100); camera.position.set(0,1.65,5);
+const rig=new THREE.Group(); rig.add(camera); scene.add(rig);
+const hemi=new THREE.HemisphereLight(0xb9d6ff,0x242016,1.2); scene.add(hemi);
+const lamp=new THREE.PointLight(0xe1ffad,1.6,18); lamp.position.set(0,3,0); scene.add(lamp);
+const mat=(c,r=.9)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+const mats={floor:mat(0x343b2b),wall:mat(0x59604a),dark:mat(0x1b2118),gold:mat(0xffd52a),glow:new THREE.MeshStandardMaterial({color:0xbaff42,emissive:0x6caa13,emissiveIntensity:2}),banana:mat(0xffe23b),monster:mat(0x202b17),white:mat(0xe9f0d9),red:mat(0x8c251f)};
+let colliders=[],tokens=[],exit=null,monster=null,levelIndex=0,playing=false,won=false,tokenCount=0;
+const levels=[
+{name:'1 · THE SNACK SHOP',theme:0x303c25,floor:0x454532,wall:0x66734b,desc:'The lights are still on. Something is in the kitchen.'},
+{name:'2 · THE EMPTY SCHOOL',theme:0x1d2832,floor:0x343e48,wall:0x596775,desc:'The halls echo, even when you stand still.'},
+{name:'3 · THE DARK FOREST',theme:0x102218,floor:0x263b2b,wall:0x344c37,desc:'Follow the little lights between the trees.'},
+{name:'4 · THE LAB',theme:0x20232e,floor:0x383b48,wall:0x606777,desc:'The experiment room has been left open.'},
+{name:'5 · THE BASEMENT',theme:0x261b18,floor:0x3a302a,wall:0x51423b,desc:'Pipes rattle somewhere in the dark.'},
+{name:'6 · THE POOLROOMS',theme:0x17343a,floor:0x4d9b9c,wall:0x77b7b2,desc:'Water ripples where there is no wind.'},
+{name:'7 · THE LAST HALL',theme:0x272019,floor:0x393128,wall:0x625344,desc:'The final door is waiting. Keep going.'}
+];
+const boxGeo=new THREE.BoxGeometry(1,1,1), sphereGeo=new THREE.SphereGeometry(.35,18,14);
+function addBox(x,y,z,sx,sy,sz,material,solid=true){
+ const m=new THREE.Mesh(boxGeo,material);m.position.set(x,y,z);m.scale.set(sx,sy,sz);m.castShadow=true;m.receiveShadow=true;scene.add(m);
+ if(solid)colliders.push({min:new THREE.Vector3(x-sx/2,y-sy/2,z-sz/2),max:new THREE.Vector3(x+sx/2,y+sy/2,z+sz/2),mesh:m});
+ return m;
+}
+function clearLevel(){for(const o of [...scene.children])if(o.userData.levelObject)scene.remove(o);colliders=[];tokens=[];if(monster)scene.remove(monster);if(exit)scene.remove(exit);monster=null;exit=null;}
+function mark(o){o.userData.levelObject=true;return o;}
+function buildLevel(i){
+ clearLevel();levelIndex=i;tokenCount=0;won=false;const L=levels[i];scene.background=new THREE.Color(L.theme);scene.fog=new THREE.Fog(L.theme,9,34);hemi.color.setHex(L.theme);lamp.position.set(0,3,-3);
+ const floorMat=mat(L.floor),wallMat=mat(L.wall),trim=mat(0x22291d);
+ mark(addBox(0,-.25,-10,18,.5,30,floorMat,false));
+ // Room boundary walls and a far partition maze with wide walkways.
+ mark(addBox(0,2,-25,18,4,1,wallMat));mark(addBox(-9,2,-10,1,4,30,wallMat));mark(addBox(9,2,-10,1,4,30,wallMat));mark(addBox(0,2,5,18,4,1,wallMat));
+ const layout=[
+ [[-5,1,-8,1,2,10],[3,1,-15,1,2,10],[-1,1,-21,7,2,1],[5,1,-5,1,2,6]],
+ [[-4,1,-8,1,2,12],[3,1,-15,1,2,9],[0,1,-21,8,2,1],[5,1,-6,1,2,5]],
+ [[-5,1,-11,1,2,13],[4,1,-17,1,2,12],[-1,1,-22,7,2,1],[0,1,-6,4,2,1]],
+ [[-4,1,-9,1,2,9],[4,1,-14,1,2,10],[-1,1,-21,7,2,1],[0,1,-7,5,2,1]],
+ [[-5,1,-10,1,2,12],[3,1,-17,1,2,10],[0,1,-23,8,2,1],[5,1,-7,1,2,4]],
+ [[-5,1,-10,1,2,12],[4,1,-16,1,2,11],[-1,1,-22,7,2,1],[0,1,-7,5,2,1]],
+ [[-4,1,-9,1,2,10],[4,1,-15,1,2,10],[-1,1,-22,8,2,1],[0,1,-7,5,2,1]]
+ ][i];
+ for(const a of layout)mark(addBox(...a,wallMat));
+ // Level decorations: columns / trees / shelves.
+ for(let n=0;n<7;n++){let x=((n*7)%13)-6,z=-5-(n*3.1);if(i===2){let trunk=mark(addBox(x,.9,z,.55,1.8,.55,trim));let crown=new THREE.Mesh(new THREE.ConeGeometry(1.2,2.4,7),mat(0x1c4a2a));crown.position.set(x,2.6,z);scene.add(mark(crown));}else if(i===0||i===3||i===4){mark(addBox(x,.8,z,1.2,1.6,.5,trim));}}
+ // Three collectible tokens, visible and easy to spot.
+ for(let n=0;n<3;n++){const t=new THREE.Mesh(new THREE.TorusGeometry(.38,.13,10,20),mats.glow);t.position.set([-6,0,6][n],1.1,[-12,-19,-23][n]);t.rotation.x=Math.PI/2;scene.add(mark(t));tokens.push(t);}
+ // Exit gate at the end of the room.
+ exit=new THREE.Group();const frame=new THREE.Mesh(new THREE.BoxGeometry(2.2,3,.35),mat(0x20291b));const portal=new THREE.Mesh(new THREE.PlaneGeometry(1.65,2.45),new THREE.MeshBasicMaterial({color:0x9dff32,transparent:true,opacity:.6,side:THREE.DoubleSide}));portal.position.z=.2;exit.add(frame,portal);exit.position.set(0,1.35,-23.9);scene.add(mark(exit));
+ // Friendly-looking but unsettling mascot; it follows slowly, without graphic contact.
+ monster=new THREE.Group();const body=new THREE.Mesh(new THREE.CapsuleGeometry(.48,.9,5,10),mats.monster);body.position.y=.95;monster.add(body);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.53,18,14),mat(0x9ebd35));head.position.y=1.75;monster.add(head);
+ const eyeMat=new THREE.MeshBasicMaterial({color:0xfff7d2});for(const x of [-.2,.2]){const e=new THREE.Mesh(new THREE.SphereGeometry(.09,10,8),eyeMat);e.position.set(x,1.83,.45);monster.add(e);}
+ const smile=new THREE.Mesh(new THREE.BoxGeometry(.32,.055,.04),mat(0x272014));smile.position.set(0,1.55,.49);monster.add(smile);
+ monster.position.set(0,0,-17);scene.add(mark(monster));
+ rig.position.set(0,0,3.5);camera.position.set(0,1.65,0);camera.rotation.set(0,0,0);
+ levelText.textContent=L.name;hint.textContent=L.desc+' Tokens: 0/3';
+}
+const keys={};addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyE')interact();});addEventListener('keyup',e=>keys[e.code]=false);
+let yaw=0,pitch=0,mouseLocked=false;
+renderer.domElement.addEventListener('click',()=>{if(!renderer.xr.isPresenting)renderer.domElement.requestPointerLock?.();});
+document.addEventListener('pointerlockchange',()=>mouseLocked=document.pointerLockElement===renderer.domElement);
+document.addEventListener('mousemove',e=>{if(mouseLocked&&!renderer.xr.isPresenting){yaw-=e.movementX*.0022;pitch-=e.movementY*.0022;pitch=Math.max(-1.35,Math.min(1.35,pitch));camera.rotation.set(pitch,yaw,0,'YXZ');}});
+function overlapSphere(pos,r,c){return pos.x+r>c.min.x&&pos.x-r<c.max.x&&pos.y+r>c.min.y&&pos.y-r<c.max.y&&pos.z+r>c.min.z&&pos.z-r<c.max.z;}
+function collides(pos,r=.32){for(const c of colliders)if(overlapSphere(pos,r,c))return c;return null;}
+let velocity=new THREE.Vector3(),lastHand=new Map(),handMeshes=[];
+function makeHand(color){const m=new THREE.Mesh(new THREE.SphereGeometry(.12,12,10),new THREE.MeshStandardMaterial({color,roughness:.5}));scene.add(m);handMeshes.push(m);return m;}
+const controllers=[renderer.xr.getController(0),renderer.xr.getController(1)];controllers.forEach((c,i)=>{rig.add(c);c.addEventListener('connected',e=>{c.userData.inputSource=e.data;});c.addEventListener('disconnected',()=>c.userData.inputSource=null);makeHand(i?0x9be8ff:0xffd66b);});
+const tempV=new THREE.Vector3(),worldHand=new THREE.Vector3(),prev=new THREE.Vector3();
+function updateVRMovement(dt){
+ let support=false;controllers.forEach((controller,i)=>{
+  if(!controller.userData.inputSource)return;
+  controller.getWorldPosition(worldHand);handMeshes[i].position.copy(worldHand);
+  const old=lastHand.get(i);if(old){const delta=worldHand.clone().sub(old);const probe=worldHand.clone();if(collides(probe,.17)){velocity.addScaledVector(delta,-13);support=true;}else{
+   // A short downward probe lets hands push off the floor.
+   const down=probe.clone();down.y-=.18;if(collides(down,.16)){velocity.addScaledVector(delta,-11);support=true;}
+  }}lastHand.set(i,worldHand.clone());
+ });
+ // Body collision and gravity. Headset height is tracked by the XR camera; rig moves horizontally.
+ velocity.y-=9.8*dt;
+ const next=rig.position.clone().addScaledVector(velocity,dt);
+ const bodyProbe=new THREE.Vector3(next.x,Math.max(.35,renderer.xr.isPresenting?camera.position.y*.55:1),next.z);
+ if(collides(bodyProbe,.36)){next.x=rig.position.x;next.z=rig.position.z;velocity.x*=.25;velocity.z*=.25;}
+ // Keep body above floor; hand pushes can propel the player upward.
+ if(next.y<0){next.y=0;velocity.y=0;}
+ rig.position.copy(next);velocity.multiplyScalar(Math.pow(support?.88:.985,dt*60));
+}
+function updateDesktop(dt){
+ const dir=new THREE.Vector3();if(keys.KeyW||keys.ArrowUp)dir.z-=1;if(keys.KeyS||keys.ArrowDown)dir.z+=1;if(keys.KeyA||keys.ArrowLeft)dir.x-=1;if(keys.KeyD||keys.ArrowRight)dir.x+=1;
+ if(dir.lengthSq()){dir.normalize().applyAxisAngle(new THREE.Vector3(0,1,0),yaw);const speed=keys.ShiftLeft?6.2:3.8;dir.multiplyScalar(speed*dt);const next=rig.position.clone().add(dir);if(!collides(new THREE.Vector3(next.x,1,next.z),.35))rig.position.copy(next);}
+}
+function interact(){if(!playing)return;const p=new THREE.Vector3();camera.getWorldPosition(p);if(exit&&p.distanceTo(exit.position)<3){if(tokenCount>=3){if(levelIndex===6){won=true;playing=false;menu.classList.remove('hidden');menu.querySelector('h1').innerHTML='YOU ESCAPED';menu.querySelector('p').textContent='You made it through all seven places. The banana mascot is still somewhere behind you.';document.getElementById('start').textContent='PLAY AGAIN';}else{buildLevel(levelIndex+1);toast.textContent='Level cleared! Find three glowing tokens again.';}}else toast.textContent='Find all 3 glowing banana tokens first.';} }
+function updateTokens(){const p=new THREE.Vector3();camera.getWorldPosition(p);tokens.forEach((t,i)=>{t.rotation.z+=.025;t.position.y=1.05+Math.sin(performance.now()*.002+i)*.15;if(t.visible&&p.distanceTo(t.position)<1.25){t.visible=false;tokenCount++;hint.textContent=levels[levelIndex].desc+` Tokens: ${tokenCount}/3`;toast.textContent='Banana token collected!';}});}
+function updateMonster(dt){if(!monster||!playing)return;const p=new THREE.Vector3();camera.getWorldPosition(p);const target=new THREE.Vector3(p.x,0,p.z);const m=monster.position;const d=target.clone().sub(m);const dist=d.length();if(dist>1.65){d.normalize();m.addScaledVector(d,dt*(1.05+levelIndex*.12));monster.rotation.y=Math.atan2(d.x,d.z);}if(dist<1.25){rig.position.set(0,0,3.5);velocity.set(0,0,0);monster.position.set(0,0,-17);toast.textContent='The mascot caught up. You were sent back to the entrance!';}}
+let last=performance.now();
+function animate(){const now=performance.now(),dt=Math.min(.035,(now-last)/1000);last=now;if(playing){if(renderer.xr.isPresenting)updateVRMovement(dt);else updateDesktop(dt);updateTokens();updateMonster(dt);lamp.position.x=Math.sin(now*.0007)*3;}renderer.render(scene,camera);}
+renderer.setAnimationLoop(animate);
+function start(){menu.classList.add('hidden');playing=true;buildLevel(0);toast.textContent='Collect 3 glowing tokens, then reach the green exit.';}
+document.getElementById('start').addEventListener('click',start);
+document.getElementById('vr').addEventListener('click',async()=>{if(!navigator.xr){toast.textContent='WebXR is not available in this browser. Try a WebXR-compatible headset browser.';return;}try{if(!playing)start();const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});renderer.xr.setSession(session);}catch(e){toast.textContent='Could not start VR: '+e.message;}});
+const vrButton=VRButton.createButton(renderer);vrButton.style.display='none';document.body.appendChild(vrButton);
+document.querySelectorAll('#mobile button').forEach(b=>{const k={forward:'KeyW',back:'KeyS',left:'KeyA',right:'KeyD'}[b.dataset.move];b.addEventListener('touchstart',e=>{e.preventDefault();keys[k]=true;});b.addEventListener('touchend',()=>keys[k]=false);});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+buildLevel(0);
+</script>
+</body>
+</html>
